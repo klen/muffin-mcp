@@ -46,6 +46,15 @@ async def add(req: MCPRequest):
     return req.params["a"] + req.params["b"]
 ```
 
+Tool metadata can be passed to `tools/list` via `title` and `annotations`:
+
+```python
+@mcp.tool(title="Search orders", annotations={"readOnlyHint": True})
+async def search_orders(query: str):
+    """Search orders by query."""
+    return []
+```
+
 Business errors are returned as `isError` results so the model can correct its call:
 
 ```python
@@ -62,6 +71,14 @@ async def get_order(order_id: int):
 
 Connect an MCP client to `POST /mcp` (streamable HTTP). Supported methods: `server/discover`,
 `tools/list`, `tools/call`, `resources/list`, `resources/read`. Clients may call
+
+Tools and resources can also be invoked programmatically, without HTTP:
+
+```python
+from muffin_mcp import MCPRequest
+
+result = await mcp.run(MCPRequest(method="tools/list"))
+```
 `server/discover` first to learn the server's supported versions, capabilities, and identity.
 
 Every request must carry the protocol version in its `_meta` and the

@@ -44,6 +44,8 @@ dev = [
   "pre-commit",
   "tox",
   "mashumaro>=3.13,<4",
+  "mcp>=2.4.1",
+  "httpx>=0.29.0",
 ]
 
 [tool.uv]

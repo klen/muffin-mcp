@@ -1,6 +1,7 @@
 """MCP (Model Context Protocol) plugin for Muffin Framework."""
 
-from .plugin import MCPError, Plugin
+from .errors import MCPError
+from .plugin import Plugin
 from .serializers import MashumaroSerializer, Serializer
 from .types import MCPErrorData, MCPRequest, TAuth
 

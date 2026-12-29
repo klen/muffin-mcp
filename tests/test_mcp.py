@@ -58,6 +58,29 @@ async def test_tools(app, client):
     assert data["result"]["isError"] is False
 
 
+async def test_tool_metadata(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool(
+        title="Add numbers",
+        annotations={"readOnlyHint": True, "idempotentHint": False},
+    )
+    async def add(req: MCPRequest):
+        return 0
+
+    res = await mcp_request(client, "tools/list")
+    tools = (await res.json())["result"]["tools"]
+    assert tools == [
+        {
+            "name": "add",
+            "title": "Add numbers",
+            "annotations": {"readOnlyHint": True, "idempotentHint": False},
+            "description": "",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+    ]
+
+
 async def test_resources(app, client):
     mcp = Plugin(app)
 
