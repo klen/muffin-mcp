@@ -26,11 +26,15 @@
 
 - `muffin_mcp/plugin.py` -> `Plugin` (the MCP plugin) and `MCPError`.
 - `muffin_mcp/serializers.py` -> `Serializer` protocol and `MashumaroSerializer`.
+- `muffin_mcp/autoschema.py` -> `build_input_schema` / `type_to_schema` (type-hint -> JSON Schema).
 - `muffin_mcp/types.py` -> `MCPRequest` (passed to raw tools) and `MCPErrorData`.
 
 ## Repo-Specific Gotchas
 
-- The plugin is a hand-rolled JSON-RPC 2.0 server in JSON-response mode (no SSE/sessions).
-  Protocol methods live in `Plugin.run`; the HTTP entrypoint is `Plugin.handle`.
+- The plugin is a hand-rolled JSON-RPC 2.0 server in JSON-response mode (no SSE/sessions),
+  implementing protocol version 2026-07-28. Protocol methods live in `Plugin._dispatch`;
+  the HTTP entrypoint is `Plugin.handle`.
 - Test imports go at the module top. Do not add imports inside test functions or fixtures.
+  `tests/conftest.py` has `mcp_request(...)` that sends conforming 2026-07-28 requests
+  (headers + `_meta`).
 - Tests run under an asyncio/trio/curio matrix via the `aiolib` fixture in `conftest.py`.

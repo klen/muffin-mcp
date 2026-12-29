@@ -4,6 +4,8 @@ from mashumaro.mixins.json import DataClassJSONMixin
 
 from muffin_mcp import MashumaroSerializer, MCPRequest, Plugin, Serializer
 
+from .conftest import mcp_request
+
 
 @dataclass
 class Point(DataClassJSONMixin):
@@ -37,19 +39,16 @@ async def test_mashumaro_input_and_output(app, client):
         """Sum two numbers."""
         return Sum(value=p.x + p.y)
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    res = await mcp_request(client, "tools/list")
     data = await res.json()
     assert data["result"]["tools"][0]["inputSchema"]["type"] == "object"
     assert data["result"]["tools"][0]["inputSchema"]["required"] == ["x", "y"]
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "tools/call",
-            "params": {"name": "add", "arguments": {"x": 2, "y": 3}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="add",
+        params={"name": "add", "arguments": {"x": 2, "y": 3}},
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == '{"value": 5}'
@@ -62,14 +61,11 @@ async def test_typed_tool_receives_instance(app, client):
     async def point(p: Point):
         return p.x * 10 + p.y
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "tools/call",
-            "params": {"name": "point", "arguments": {"x": 4, "y": 1}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="point",
+        params={"name": "point", "arguments": {"x": 4, "y": 1}},
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == "41"
@@ -86,15 +82,12 @@ async def test_typed_tool_auth_kwarg(app, client):
     async def point(p: Point, *, auth):
         return f"{p.x}+{p.y} for {auth}"
 
-    res = await client.post(
-        "/mcp",
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="point",
+        params={"name": "point", "arguments": {"x": 1, "y": 2}},
         headers={"Authorization": "alice"},
-        json={
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "point", "arguments": {"x": 1, "y": 2}},
-        },
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == "1+2 for alice"
@@ -107,14 +100,11 @@ async def test_custom_serializer(app, client):
     async def point(p: Point):
         return p.x + p.y
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 5,
-            "method": "tools/call",
-            "params": {"name": "point", "arguments": {"x": 5, "y": 6}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="point",
+        params={"name": "point", "arguments": {"x": 5, "y": 6}},
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == "11"
@@ -128,14 +118,11 @@ async def test_plugin_default_serializer(app, client):
     async def point(p: Point):
         return p.x - p.y
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "tools/call",
-            "params": {"name": "point", "arguments": {"x": 9, "y": 4}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="point",
+        params={"name": "point", "arguments": {"x": 9, "y": 4}},
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == "5"
@@ -149,14 +136,11 @@ async def test_raw_tool_still_receives_request(app, client):
         assert req.params is not None
         return req.params["text"]
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 7,
-            "method": "tools/call",
-            "params": {"name": "echo", "arguments": {"text": "hi"}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="echo",
+        params={"name": "echo", "arguments": {"text": "hi"}},
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == "hi"
@@ -176,14 +160,11 @@ async def test_deserialization_error(app, client):
     async def point(p: Point):
         return p.x + p.y
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 8,
-            "method": "tools/call",
-            "params": {"name": "point", "arguments": {"x": "not-an-int"}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="point",
+        params={"name": "point", "arguments": {"x": "not-an-int"}},
     )
     data = await res.json()
     assert data["error"]["code"] == -32602
@@ -196,18 +177,15 @@ async def test_structured_content_and_output_schema(app, client):
     async def add(p: Point):
         return Sum(value=p.x + p.y)
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+    res = await mcp_request(client, "tools/list")
     tool = (await res.json())["result"]["tools"][0]
     assert tool["outputSchema"]["type"] == "object"
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "tools/call",
-            "params": {"name": "add", "arguments": {"x": 2, "y": 3}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="add",
+        params={"name": "add", "arguments": {"x": 2, "y": 3}},
     )
     data = await res.json()
     assert data["result"]["structuredContent"] == {"value": 5}

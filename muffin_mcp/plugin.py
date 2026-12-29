@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import Awaitable
 from contextlib import suppress
@@ -18,7 +19,8 @@ from .types import MCPErrorData, MCPRequest, TAuth
 __all__ = ("MCPError", "Plugin")
 
 VERSION = metadata.version("muffin-mcp")
-PROTOCOL_VERSION = "2025-11-25"
+PROTOCOL_VERSION = "2026-07-28"
+SUPPORTED_VERSIONS = (PROTOCOL_VERSION,)
 
 # JSON-RPC error codes
 PARSE_ERROR = -32700
@@ -26,6 +28,16 @@ INVALID_REQUEST = -32600
 METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
+HEADER_MISMATCH = -32020
+UNSUPPORTED_VERSION = -32022
+
+# Reserved _meta keys
+META_PROTOCOL_VERSION = "io.modelcontextprotocol/protocolVersion"
+META_CLIENT_CAPABILITIES = "io.modelcontextprotocol/clientCapabilities"
+META_SERVER_INFO = "io.modelcontextprotocol/serverInfo"
+
+# Results that MUST carry caching hints (ttlMs/cacheScope).
+CACHEABLE_METHODS = frozenset({"server/discover", "tools/list", "resources/list", "resources/read"})
 
 TTool = Callable[..., Awaitable[Any]]
 TResource = Callable[[], Awaitable[Any]]
@@ -78,6 +90,26 @@ def to_text(content: Any) -> str:
     return json.dumps(content, default=str)
 
 
+def decode_header_value(value: str) -> str:
+    """Decode a Base64-sentinel header value, returning plain values unchanged."""
+    if value.startswith("=?base64?") and value.endswith("?="):
+        payload = value[len("=?base64?") : -len("?=")]
+        with suppress(Exception):
+            return base64.b64decode(payload).decode("utf-8")
+    return value
+
+
+def expected_name(method: str, params: dict[str, Any] | None) -> str | None:
+    """Return the body value that must mirror the ``Mcp-Name`` header, if any."""
+    if not isinstance(params, dict):
+        return None
+    if method in ("tools/call", "prompts/get"):
+        return params.get("name")
+    if method == "resources/read":
+        return params.get("uri")
+    return None
+
+
 class Plugin(BasePlugin):
     """Expose Muffin application tools and resources over MCP (Streamable HTTP)."""
 
@@ -87,6 +119,8 @@ class Plugin(BasePlugin):
         "name": None,
         "version": None,
         "instructions": None,
+        "ttl_ms": 0,
+        "cache_scope": "private",
     }
 
     def __init__(self, app: Application | None = None, **options: Any) -> None:
@@ -240,7 +274,7 @@ class Plugin(BasePlugin):
                 )
 
         try:
-            result = await self.run(req)
+            result = await self._handle_modern(request, req)
         except MCPError as exc:
             return ResponseJSON(
                 jsonrpc_error(req.id, exc.code, exc.message, data=exc.data),
@@ -255,13 +289,73 @@ class Plugin(BasePlugin):
 
         return ResponseJSON({"jsonrpc": "2.0", "id": req.id, "result": result})
 
-    async def run(self, req: MCPRequest) -> Any:
+    async def _handle_modern(self, request: Request, req: MCPRequest) -> dict[str, Any]:
+        """Validate per-request metadata/headers and dispatch statelessly."""
+        meta = req.params.get("_meta") if isinstance(req.params, dict) else None
+        if not isinstance(meta, dict):
+            raise MCPError(
+                INVALID_PARAMS, "Missing required metadata: protocolVersion", status_code=400
+            )
+        meta_version = meta.get(META_PROTOCOL_VERSION)
+        if not isinstance(meta_version, str):
+            raise MCPError(
+                INVALID_PARAMS, "Missing required metadata: protocolVersion", status_code=400
+            )
+        if not isinstance(meta.get(META_CLIENT_CAPABILITIES), dict):
+            raise MCPError(
+                INVALID_PARAMS,
+                "Missing required metadata: clientCapabilities",
+                status_code=400,
+            )
+
+        self._validate_headers(request, req, meta_version)
+
+        result = await self._dispatch(req)
+        return self._finalize_result(result, cacheable=req.method in CACHEABLE_METHODS)
+
+    def _validate_headers(self, request: Request, req: MCPRequest, meta_version: str) -> None:
+        """Validate the required transport headers against the request body."""
+        header_version = request.headers.get("MCP-Protocol-Version")
+        if header_version != meta_version:
+            raise MCPError(
+                HEADER_MISMATCH,
+                f"Header mismatch: MCP-Protocol-Version header value {header_version!r} "
+                f"does not match body value {meta_version!r}",
+                status_code=400,
+            )
+        if meta_version not in SUPPORTED_VERSIONS:
+            raise MCPError(
+                UNSUPPORTED_VERSION,
+                "Unsupported protocol version",
+                data={"supported": list(SUPPORTED_VERSIONS), "requested": meta_version},
+                status_code=400,
+            )
+
+        method_header = request.headers.get("Mcp-Method")
+        if method_header != req.method:
+            raise MCPError(
+                HEADER_MISMATCH,
+                f"Header mismatch: Mcp-Method header value {method_header!r} "
+                f"does not match body value {req.method!r}",
+                status_code=400,
+            )
+
+        name = expected_name(req.method, req.params)
+        if name is not None:
+            name_header = request.headers.get("Mcp-Name")
+            if name_header is None or decode_header_value(name_header) != name:
+                raise MCPError(
+                    HEADER_MISMATCH,
+                    f"Header mismatch: Mcp-Name header value {name_header!r} "
+                    f"does not match body value {name!r}",
+                    status_code=400,
+                )
+
+    async def _dispatch(self, req: MCPRequest) -> dict[str, Any]:
         """Dispatch a request to its handler."""
         match req.method:
-            case "initialize":
-                return self._initialize()
-            case "ping":
-                return {}
+            case "server/discover":
+                return self._discover_result()
             case "tools/list":
                 return {"tools": [self._tool_info(n, t) for n, t in self.tools.items()]}
             case "tools/call":
@@ -271,19 +365,33 @@ class Plugin(BasePlugin):
             case "resources/read":
                 return await self._read_resource(req)
             case _:
-                raise MCPError(METHOD_NOT_FOUND, "Method not found", data=req.method)
+                raise MCPError(
+                    METHOD_NOT_FOUND, "Method not found", data=req.method, status_code=404
+                )
+
+    def _finalize_result(self, result: dict[str, Any], *, cacheable: bool) -> dict[str, Any]:
+        """Add the resultType, server info, and caching hints."""
+        result = dict(result)
+        result["resultType"] = "complete"
+        result.setdefault("_meta", {})[META_SERVER_INFO] = self._server_info()
+        if cacheable:
+            result["ttlMs"] = self.cfg.ttl_ms
+            result["cacheScope"] = self.cfg.cache_scope
+        return result
 
     # Handlers
     # --------
 
-    def _initialize(self) -> dict[str, Any]:
+    def _server_info(self) -> dict[str, str]:
+        return {
+            "name": self.cfg.name or self.app.cfg.name,
+            "version": self.cfg.version or VERSION,
+        }
+
+    def _discover_result(self) -> dict[str, Any]:
         result: dict[str, Any] = {
-            "protocolVersion": PROTOCOL_VERSION,
+            "supportedVersions": list(SUPPORTED_VERSIONS),
             "capabilities": {"tools": {}, "resources": {}},
-            "serverInfo": {
-                "name": self.cfg.name or self.app.cfg.name,
-                "version": self.cfg.version or VERSION,
-            },
         }
         if self.cfg.instructions:
             result["instructions"] = self.cfg.instructions
@@ -381,7 +489,7 @@ class Plugin(BasePlugin):
 
         resource = self.resources.get(uri)
         if resource is None:
-            raise MCPError(METHOD_NOT_FOUND, "Method not found", data=uri)
+            raise MCPError(INVALID_PARAMS, "Resource not found", data=uri)
 
         content = await resource["func"]()
         return {

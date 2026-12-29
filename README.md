@@ -5,6 +5,9 @@ MCP (Model Context Protocol) server for the [Muffin](https://github.com/klen/muf
 Expose your application's tools and resources to AI agents over Streamable HTTP (JSON-response
 mode), embedded in your Muffin application at a configurable prefix.
 
+Implements protocol version **2026-07-28** (`server/discover`, per-request `_meta`, required
+`MCP-Protocol-Version`/`Mcp-Method`/`Mcp-Name` headers, caching hints).
+
 ## Installation
 
 ```bash
@@ -57,9 +60,23 @@ async def get_order(order_id: int):
     return order
 ```
 
-Connect an MCP client to `POST /mcp` (streamable HTTP). Supported methods: `initialize`, `ping`,
-`tools/list`, `tools/call`, `resources/list`, `resources/read`, and the
-`notifications/initialized` notification.
+Connect an MCP client to `POST /mcp` (streamable HTTP). Supported methods: `server/discover`,
+`tools/list`, `tools/call`, `resources/list`, `resources/read`. Clients may call
+`server/discover` first to learn the server's supported versions, capabilities, and identity.
+
+Every request must carry the protocol version in its `_meta` and the
+`MCP-Protocol-Version`, `Mcp-Method` headers (`Mcp-Name` for `tools/call` and
+`resources/read`):
+
+```json
+POST /mcp
+MCP-Protocol-Version: 2026-07-28
+Mcp-Method: tools/list
+
+{"jsonrpc": "2.0", "id": 1, "method": "tools/list",
+ "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                     "io.modelcontextprotocol/clientCapabilities": {}}}}
+```
 
 ## Serializers
 
@@ -128,14 +145,17 @@ declare a keyword-only `auth` parameter to receive the `authorize` result.
 
 The plugin reads the usual Muffin config (prefixed with `mcp_`):
 
-| Option         | Default     | Description                                     |
-| -------------- | ----------- | ----------------------------------------------- |
-| `prefix`       | `/mcp`      | HTTP endpoint path                              |
-| `name`         | app name    | `serverInfo.name` in `initialize`               |
-| `version`      | pkg version | `serverInfo.version` in `initialize`            |
-| `instructions` | `None`      | optional `instructions` string in `initialize`  |
+| Option        | Default     | Description                                                    |
+| ------------- | ----------- | -------------------------------------------------------------- |
+| `prefix`      | `/mcp`      | HTTP endpoint path                                             |
+| `name`        | app name    | `serverInfo.name`                                              |
+| `version`     | pkg version | `serverInfo.version`                                           |
+| `instructions` | `None`      | optional `instructions` string in `server/discover`           |
+| `ttl_ms`      | `0`         | caching freshness hint (ms) on cacheable results               |
+| `cache_scope` | `private`   | caching scope (`public` or `private`) on cacheable results     |
 
 ## Limitations
 
 JSON-response mode only: no SSE streaming or session management. JSON-RPC batch requests are not
-supported. Upgrade to the official `mcp` SDK if you need those.
+supported. Only protocol version 2026-07-28 is accepted. Upgrade to the official `mcp` SDK if
+you need streaming, subscriptions, or legacy clients.

@@ -1,5 +1,7 @@
 from muffin_mcp import MCPError, MCPRequest, Plugin
 
+from .conftest import mcp_request
+
 
 async def test_plugin(app):
     assert app
@@ -9,25 +11,20 @@ async def test_plugin(app):
     assert mcp.cfg.prefix == "/mcp"
 
 
-async def test_initialize(app, client):
-    Plugin(app)
+async def test_discover(app, client):
+    Plugin(app, instructions="Use the tools.")
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    res = await mcp_request(client, "server/discover")
     assert res.status_code == 200
     data = await res.json()
-    assert data["id"] == 1
-    assert data["result"]["protocolVersion"]
-    assert data["result"]["serverInfo"]["name"]
-    assert data["result"]["serverInfo"]["version"]
-    assert "tools" in data["result"]["capabilities"]
-
-
-async def test_ping(app, client):
-    Plugin(app)
-
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "ping"})
-    data = await res.json()
-    assert data == {"jsonrpc": "2.0", "id": 2, "result": {}}
+    result = data["result"]
+    assert result["resultType"] == "complete"
+    assert result["supportedVersions"] == ["2026-07-28"]
+    assert result["capabilities"] == {"tools": {}, "resources": {}}
+    assert result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"]
+    assert result["instructions"] == "Use the tools."
+    assert result["ttlMs"] == 0
+    assert result["cacheScope"] == "private"
 
 
 async def test_tools(app, client):
@@ -39,9 +36,13 @@ async def test_tools(app, client):
         assert req.params is not None
         return req.params["a"] + req.params["b"]
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+    res = await mcp_request(client, "tools/list")
     data = await res.json()
-    assert data["result"]["tools"] == [
+    result = data["result"]
+    assert result["resultType"] == "complete"
+    assert result["ttlMs"] == 0
+    assert result["cacheScope"] == "private"
+    assert result["tools"] == [
         {
             "name": "add",
             "description": "Sum two numbers.",
@@ -49,20 +50,12 @@ async def test_tools(app, client):
         },
     ]
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "tools/call",
-            "params": {"name": "add", "arguments": {"a": 2, "b": 3}},
-        },
+    res = await mcp_request(
+        client, "tools/call", name="add", params={"name": "add", "arguments": {"a": 2, "b": 3}}
     )
     data = await res.json()
-    assert data["result"] == {
-        "content": [{"type": "text", "text": "5"}],
-        "isError": False,
-    }
+    assert data["result"]["content"] == [{"type": "text", "text": "5"}]
+    assert data["result"]["isError"] is False
 
 
 async def test_resources(app, client):
@@ -72,9 +65,11 @@ async def test_resources(app, client):
     async def config():
         return {"debug": True}
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "resources/list"})
+    res = await mcp_request(client, "resources/list")
     data = await res.json()
-    assert data["result"]["resources"] == [
+    result = data["result"]
+    assert result["resultType"] == "complete"
+    assert result["resources"] == [
         {
             "uri": "config://app",
             "name": "config://app",
@@ -83,14 +78,8 @@ async def test_resources(app, client):
         },
     ]
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 6,
-            "method": "resources/read",
-            "params": {"uri": "config://app"},
-        },
+    res = await mcp_request(
+        client, "resources/read", name="config://app", params={"uri": "config://app"}
     )
     data = await res.json()
     assert data["result"]["contents"][0]["uri"] == "config://app"
@@ -117,9 +106,18 @@ async def test_invalid_request(app, client):
 async def test_method_not_found(app, client):
     Plugin(app)
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 7, "method": "nope"})
+    res = await mcp_request(client, "nope")
+    assert res.status_code == 404
     data = await res.json()
     assert data["error"]["code"] == -32601
+
+
+async def test_ping_removed(app, client):
+    Plugin(app)
+
+    res = await mcp_request(client, "ping")
+    assert res.status_code == 404
+    assert (await res.json())["error"]["code"] == -32601
 
 
 async def test_tool_invalid_params(app, client):
@@ -130,10 +128,7 @@ async def test_tool_invalid_params(app, client):
         assert req.params is not None
         return f"Hello {req.params['name']}!"
 
-    res = await client.post(
-        "/mcp",
-        json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {}},
-    )
+    res = await mcp_request(client, "tools/call")
     data = await res.json()
     assert data["error"]["code"] == -32602
 
@@ -146,27 +141,20 @@ async def test_tool_crash(app, client):
         msg = "boom"
         raise RuntimeError(msg)
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 12,
-            "method": "tools/call",
-            "params": {"name": "crash", "arguments": {}},
-        },
+    res = await mcp_request(
+        client, "tools/call", name="crash", params={"name": "crash", "arguments": {}}
     )
     assert res.status_code == 200
     data = await res.json()
-    assert data["result"] == {
-        "content": [{"type": "text", "text": "Internal error"}],
-        "isError": True,
-    }
+    assert data["result"]["isError"] is True
+    assert data["result"]["content"] == [{"type": "text", "text": "Internal error"}]
+    assert data["result"]["resultType"] == "complete"
 
 
 async def test_notification(app, client):
     Plugin(app)
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "method": "some/notification"})
     assert res.status_code == 202
     assert await res.text() == ""
 
@@ -182,27 +170,18 @@ async def test_authorize(app, client):
     async def who(req: MCPRequest):
         return "ok"
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 9,
-            "method": "tools/call",
-            "params": {"name": "who", "arguments": {}},
-        },
+    res = await mcp_request(
+        client, "tools/call", name="who", params={"name": "who", "arguments": {}}
     )
     assert res.status_code == 401
     assert (await res.json())["error"]["code"] == -32600
 
-    res = await client.post(
-        "/mcp",
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="who",
+        params={"name": "who", "arguments": {}},
         headers={"Authorization": "Bearer token"},
-        json={
-            "jsonrpc": "2.0",
-            "id": 10,
-            "method": "tools/call",
-            "params": {"name": "who", "arguments": {}},
-        },
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == "ok"
@@ -215,20 +194,12 @@ async def test_tool_error(app, client):
     async def boom(req: MCPRequest):
         raise MCPError(-32000, "Server error")
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 11,
-            "method": "tools/call",
-            "params": {"name": "boom", "arguments": {}},
-        },
+    res = await mcp_request(
+        client, "tools/call", name="boom", params={"name": "boom", "arguments": {}}
     )
     data = await res.json()
-    assert data["result"] == {
-        "content": [{"type": "text", "text": "Server error"}],
-        "isError": True,
-    }
+    assert data["result"]["isError"] is True
+    assert data["result"]["content"] == [{"type": "text", "text": "Server error"}]
 
 
 async def test_falsy_arguments(app, client):
@@ -239,14 +210,8 @@ async def test_falsy_arguments(app, client):
         return None
 
     for bad in ([], False, 0, ""):
-        res = await client.post(
-            "/mcp",
-            json={
-                "jsonrpc": "2.0",
-                "id": 13,
-                "method": "tools/call",
-                "params": {"name": "noop", "arguments": bad},
-            },
+        res = await mcp_request(
+            client, "tools/call", name="noop", params={"name": "noop", "arguments": bad}
         )
         data = await res.json()
         assert data["error"]["code"] == -32602
@@ -260,7 +225,7 @@ async def test_auto_schema(app, client):
         """Get order by ID."""
         return {"id": order_id, "user": auth}
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 14, "method": "tools/list"})
+    res = await mcp_request(client, "tools/list")
     data = await res.json()
     assert data["result"]["tools"][0]["inputSchema"] == {
         "type": "object",
@@ -268,14 +233,11 @@ async def test_auto_schema(app, client):
         "required": ["order_id"],
     }
 
-    res = await client.post(
-        "/mcp",
-        json={
-            "jsonrpc": "2.0",
-            "id": 15,
-            "method": "tools/call",
-            "params": {"name": "get_order", "arguments": {"order_id": 42}},
-        },
+    res = await mcp_request(
+        client,
+        "tools/call",
+        name="get_order",
+        params={"name": "get_order", "arguments": {"order_id": 42}},
     )
     data = await res.json()
     assert data["result"]["content"][0]["text"] == '{"id": 42, "user": null}'
@@ -288,7 +250,7 @@ async def test_auto_schema_optional_default(app, client):
     async def search(query: str, limit: int = 10, tag: str | None = None):
         return [query, limit, tag]
 
-    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 16, "method": "tools/list"})
+    res = await mcp_request(client, "tools/list")
     schema = (await res.json())["result"]["tools"][0]["inputSchema"]
     assert schema["required"] == ["query"]
     assert schema["properties"]["query"] == {"type": "string"}
@@ -297,3 +259,126 @@ async def test_auto_schema_optional_default(app, client):
         "anyOf": [{"type": "string"}, {"type": "null"}],
         "default": None,
     }
+
+
+async def test_missing_protocol_version_header(app, client):
+    Plugin(app)
+
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+    res = await client.post("/mcp", json=body, headers={"Mcp-Method": "tools/list"})
+    assert res.status_code == 400
+    assert (await res.json())["error"]["code"] == -32020
+
+
+async def test_unsupported_version(app, client):
+    Plugin(app)
+
+    res = await mcp_request(
+        client,
+        "tools/list",
+        headers={"MCP-Protocol-Version": "1900-01-01"},
+        meta={"io.modelcontextprotocol/protocolVersion": "1900-01-01"},
+    )
+    assert res.status_code == 400
+    data = await res.json()
+    assert data["error"]["code"] == -32022
+    assert data["error"]["data"]["supported"] == ["2026-07-28"]
+    assert data["error"]["data"]["requested"] == "1900-01-01"
+
+
+async def test_header_mismatch_method(app, client):
+    Plugin(app)
+
+    res = await mcp_request(client, "tools/list", headers={"Mcp-Method": "tools/call"})
+    assert res.status_code == 400
+    assert (await res.json())["error"]["code"] == -32020
+
+
+async def test_mcp_name_mismatch(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def add(req: MCPRequest):
+        return 0
+
+    res = await mcp_request(
+        client, "tools/call", name="wrong", params={"name": "add", "arguments": {}}
+    )
+    assert res.status_code == 400
+    assert (await res.json())["error"]["code"] == -32020
+
+
+async def test_mcp_name_base64(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool(name="hello world")
+    async def hello(req: MCPRequest):
+        return "hi"
+
+    import base64
+
+    encoded = "=?base64?" + base64.b64encode(b"hello world").decode() + "?="
+    res = await mcp_request(
+        client, "tools/call", name=encoded, params={"name": "hello world", "arguments": {}}
+    )
+    data = await res.json()
+    assert data["result"]["content"][0]["text"] == "hi"
+
+
+async def test_missing_metadata(app, client):
+    Plugin(app)
+
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}
+    res = await client.post(
+        "/mcp",
+        json=body,
+        headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"},
+    )
+    assert res.status_code == 400
+    assert (await res.json())["error"]["code"] == -32602
+
+
+async def test_missing_client_capabilities(app, client):
+    Plugin(app)
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/list",
+            "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}},
+        },
+        headers={"MCP-Protocol-Version": "2026-07-28", "Mcp-Method": "tools/list"},
+    )
+    assert res.status_code == 400
+    assert (await res.json())["error"]["code"] == -32602
+
+
+async def test_resource_not_found(app, client):
+    Plugin(app)
+
+    res = await mcp_request(
+        client, "resources/read", name="missing://x", params={"uri": "missing://x"}
+    )
+    assert res.status_code == 400
+    assert (await res.json())["error"]["code"] == -32602
+
+
+async def test_caching_config(app, client):
+    Plugin(app, ttl_ms=5000, cache_scope="public")
+
+    res = await mcp_request(client, "tools/list")
+    result = (await res.json())["result"]
+    assert result["ttlMs"] == 5000
+    assert result["cacheScope"] == "public"
