@@ -1,6 +1,6 @@
 [project]
 name = "muffin-mcp"
-version = "0.4.0"
+version = "0.5.0"
 description = "MCP (Model Context Protocol) server for Muffin Framework"
 authors = [{ name = "Kirill Klenov", email = "horneds@gmail.com" }]
 requires-python = ">=3.11,<4"
@@ -113,7 +113,7 @@ ignore = [
 ]
 
 [tool.bumpversion]
-current_version = "0.4.0"
+current_version = "0.5.0"
 commit = false
 tag = false
 
