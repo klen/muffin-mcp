@@ -1,0 +1,225 @@
+from muffin_mcp import MCPError, MCPRequest, Plugin
+
+
+async def test_plugin(app):
+    assert app
+    mcp = Plugin(app)
+    assert mcp
+    assert mcp.name == "mcp"
+    assert mcp.cfg.prefix == "/mcp"
+
+
+async def test_initialize(app, client):
+    Plugin(app)
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "initialize"})
+    assert res.status_code == 200
+    data = await res.json()
+    assert data["id"] == 1
+    assert data["result"]["protocolVersion"]
+    assert data["result"]["serverInfo"]["name"]
+    assert data["result"]["serverInfo"]["version"]
+    assert "tools" in data["result"]["capabilities"]
+
+
+async def test_ping(app, client):
+    Plugin(app)
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 2, "method": "ping"})
+    data = await res.json()
+    assert data == {"jsonrpc": "2.0", "id": 2, "result": {}}
+
+
+async def test_tools(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool(input_schema={"type": "object", "properties": {}})
+    async def add(req: MCPRequest):
+        """Sum two numbers."""
+        assert req.params is not None
+        return req.params["a"] + req.params["b"]
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
+    data = await res.json()
+    assert data["result"]["tools"] == [
+        {
+            "name": "add",
+            "description": "Sum two numbers.",
+            "inputSchema": {"type": "object", "properties": {}},
+        },
+    ]
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {"name": "add", "arguments": {"a": 2, "b": 3}},
+        },
+    )
+    data = await res.json()
+    assert data["result"] == {
+        "content": [{"type": "text", "text": "5"}],
+        "isError": False,
+    }
+
+
+async def test_resources(app, client):
+    mcp = Plugin(app)
+
+    @mcp.resource("config://app", description="App config")
+    async def config():
+        return {"debug": True}
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 5, "method": "resources/list"})
+    data = await res.json()
+    assert data["result"]["resources"] == [
+        {
+            "uri": "config://app",
+            "name": "config://app",
+            "mimeType": "text/plain",
+            "description": "App config",
+        },
+    ]
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 6,
+            "method": "resources/read",
+            "params": {"uri": "config://app"},
+        },
+    )
+    data = await res.json()
+    assert data["result"]["contents"][0]["uri"] == "config://app"
+    assert '"debug": true' in data["result"]["contents"][0]["text"]
+
+
+async def test_parse_error(app, client):
+    Plugin(app)
+
+    res = await client.post("/mcp", data="{invalid", headers={"Content-Type": "application/json"})
+    assert res.status_code == 400
+    data = await res.json()
+    assert data["error"]["code"] == -32700
+
+
+async def test_invalid_request(app, client):
+    Plugin(app)
+
+    res = await client.post("/mcp", json={"foo": "bar"})
+    data = await res.json()
+    assert data["error"]["code"] == -32600
+
+
+async def test_method_not_found(app, client):
+    Plugin(app)
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 7, "method": "nope"})
+    data = await res.json()
+    assert data["error"]["code"] == -32601
+
+
+async def test_tool_invalid_params(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def greet(req: MCPRequest):
+        assert req.params is not None
+        return f"Hello {req.params['name']}!"
+
+    res = await client.post(
+        "/mcp",
+        json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {}},
+    )
+    data = await res.json()
+    assert data["error"]["code"] == -32602
+
+
+async def test_tool_crash(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def crash(req: MCPRequest):
+        msg = "boom"
+        raise RuntimeError(msg)
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 12,
+            "method": "tools/call",
+            "params": {"name": "crash", "arguments": {}},
+        },
+    )
+    assert res.status_code == 500
+    data = await res.json()
+    assert data["error"]["code"] == -32603
+
+
+async def test_notification(app, client):
+    Plugin(app)
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "method": "notifications/initialized"})
+    assert res.status_code == 202
+    assert await res.text() == ""
+
+
+async def test_authorize(app, client):
+    mcp = Plugin(app)
+
+    @mcp.authorize
+    async def authorize(request):
+        return request.headers.get("Authorization") == "Bearer token"
+
+    @mcp.tool()
+    async def who(req: MCPRequest):
+        return "ok"
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {"name": "who", "arguments": {}},
+        },
+    )
+    assert res.status_code == 401
+    assert (await res.json())["error"]["code"] == -32600
+
+    res = await client.post(
+        "/mcp",
+        headers={"Authorization": "Bearer token"},
+        json={
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "who", "arguments": {}},
+        },
+    )
+    data = await res.json()
+    assert data["result"]["content"][0]["text"] == "ok"
+
+
+async def test_tool_error(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def boom(req: MCPRequest):
+        raise MCPError(-32000, "Server error")
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 11,
+            "method": "tools/call",
+            "params": {"name": "boom", "arguments": {}},
+        },
+    )
+    data = await res.json()
+    assert data["error"] == {"code": -32000, "message": "Server error"}

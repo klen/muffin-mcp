@@ -1,0 +1,121 @@
+[project]
+name = "muffin-mcp"
+version = "0.1.0"
+description = "MCP (Model Context Protocol) server for Muffin Framework"
+authors = [{ name = "Kirill Klenov", email = "horneds@gmail.com" }]
+requires-python = ">=3.11,<4"
+readme = "README.md"
+license = "MIT"
+keywords = ["mcp", "model context protocol", "muffin", "asgi", "asyncio", "trio"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Programming Language :: Python :: 3.15",
+  "Topic :: Internet :: WWW/HTTP",
+  "Framework :: AsyncIO",
+  "Framework :: Trio",
+]
+dependencies = ["muffin>=3.1.0"]
+
+[project.urls]
+Homepage = "https://github.com/klen/muffin-mcp"
+Documentation = "https://klen.github.io/muffin-mcp/"
+Repository = "https://github.com/klen/muffin-mcp"
+
+[project.optional-dependencies]
+mashumaro = [
+    "mashumaro>=3.13,<4",
+]
+
+[dependency-groups]
+docs = ["mkdocs-material>=9,<10"]
+dev = [
+  "pytest",
+  "pytest-aio[curio, trio]",
+  "pyrefly",
+  "ruff",
+  "pre-commit",
+  "tox",
+  "mashumaro>=3.13,<4",
+]
+
+[tool.uv]
+default-groups = ["dev"]
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "muffin_mcp"
+module-root = ""
+
+[tool.pytest.ini_options]
+addopts = "-xsv tests"
+log_cli = true
+
+[tool.pyrefly]
+project-includes = ["muffin_mcp", "tests"]
+
+[tool.tox]
+legacy_tox_ini = """
+[tox]
+envlist = py311,py312,py313,py314,py315,pypy311
+
+[testenv]
+allowlist_externals = uv,pytest
+setenv =
+  UV_PROJECT_ENVIRONMENT = {envdir}
+commands =
+  uv sync --locked --all-extras
+  pytest tests
+"""
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+exclude = [".venv", "docs", "examples"]
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+  "A003",
+  "ANN",
+  "ARG",
+  "COM",
+  "CPY001",
+  "D",
+  "DJ",
+  "EM",
+  "FA100",
+  "FIX",
+  "N",
+  "PLC0415",
+  "PLR0912",
+  "PLR2004",
+  "RET",
+  "RSE",
+  "RUF012",
+  "S101",
+  "SLF",
+  "TD",
+  "TRY003",
+  "UP",
+]
+
+[tool.bumpversion]
+current_version = "0.1.0"
+commit = false
+tag = false
+
+[[tool.bumpversion.files]]
+filename = "pyproject.toml"
+search = 'version = "{current_version}"'
+replace = 'version = "{new_version}"'
