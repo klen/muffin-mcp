@@ -19,4 +19,4 @@ jobs:
       - name: Build Package
         run: |
           uv build
-          uv publish --token ${{ secrets.pypy }}
+          uv publish --token ${{ secrets.PYPI_TOKEN }}
