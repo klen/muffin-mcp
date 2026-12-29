@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 from collections.abc import Awaitable
+from contextlib import suppress
 from importlib import metadata
 from typing import Any, Callable, ClassVar
 
 from muffin import Application, Request, Response, ResponseJSON
 from muffin.plugins import BasePlugin
 
+from .autoschema import build_input_schema, takes_auth
 from .serializers import MashumaroSerializer, Serializer
 from .types import MCPErrorData, MCPRequest, TAuth
 
@@ -31,7 +32,11 @@ TResource = Callable[[], Awaitable[Any]]
 
 
 class MCPError(Exception):
-    """An MCP JSON-RPC error, returned as an HTTP JSON-RPC error response."""
+    """An MCP JSON-RPC error.
+
+    Raised by the plugin for protocol errors (returned as a JSON-RPC error) and by tools
+    for business errors (returned as an ``isError`` tool result with this message).
+    """
 
     def __init__(
         self,
@@ -71,12 +76,6 @@ def to_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     return json.dumps(content, default=str)
-
-
-def takes_auth(func: Callable[..., Any]) -> bool:
-    """True if the function declares a keyword-only ``auth`` parameter."""
-    param = inspect.signature(func).parameters.get("auth")
-    return param is not None and param.kind is inspect.Parameter.KEYWORD_ONLY
 
 
 class Plugin(BasePlugin):
@@ -126,21 +125,41 @@ class Plugin(BasePlugin):
         """Register a tool (its docstring is used as description when not given).
 
         ``input_type`` deserializes the tool arguments and generates the input schema;
-        ``output_type`` serializes the tool result. Both use ``serializer`` (defaults to
-        the plugin's ``serializer``).
+        ``output_type`` serializes the tool result (``structuredContent`` + ``outputSchema``).
+        When neither is given, the input schema is derived from the function's type hints:
+        ``async def tool(order_id: int, *, auth)``.
         """
 
         def decorator(func: TTool) -> TTool:
             ser = serializer or self.serializer
+
+            if input_type is not None:
+                schema = input_schema or ser.schema(input_type)
+                takes_request = False
+                params = None
+            elif input_schema is not None:
+                schema = input_schema
+                takes_request = True
+                params = None
+            else:
+                schema, takes_request, params = build_input_schema(func, ser)
+
+            output_schema = None
+            if output_type is not None:
+                with suppress(Exception):
+                    output_schema = ser.schema(output_type)
+
             self.tools[name or func.__name__] = {
                 "func": func,
                 "description": (description or (func.__doc__ or "")).strip(),
-                "input_schema": input_schema
-                or (ser.schema(input_type) if input_type else {"type": "object", "properties": {}}),
+                "input_schema": schema,
+                "output_schema": output_schema,
                 "input_type": input_type,
                 "output_type": output_type,
                 "serializer": ser,
+                "takes_request": takes_request,
                 "takes_auth": takes_auth(func),
+                "params": params or [],
             }
             return func
 
@@ -168,7 +187,7 @@ class Plugin(BasePlugin):
         return decorator
 
     def authorize(self, fn: TAuth) -> TAuth:
-        """Register an authorization function; its result is passed to tools as ``req.auth``."""
+        """Register an authorization function; its result is passed to tools as ``auth``."""
         self._authorize = fn
         return fn
 
@@ -227,9 +246,10 @@ class Plugin(BasePlugin):
                 jsonrpc_error(req.id, exc.code, exc.message, data=exc.data),
                 status_code=exc.status_code,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception:
+            self.app.logger.exception("MCP request %r failed", req.method)
             return ResponseJSON(
-                jsonrpc_error(req.id, INTERNAL_ERROR, "Internal error", data=str(exc)),
+                jsonrpc_error(req.id, INTERNAL_ERROR, "Internal error"),
                 status_code=500,
             )
 
@@ -270,16 +290,19 @@ class Plugin(BasePlugin):
         return result
 
     def _tool_info(self, name: str, info: dict[str, Any]) -> dict[str, Any]:
-        return {
+        result: dict[str, Any] = {
             "name": name,
             "description": info["description"],
             "inputSchema": info["input_schema"],
         }
+        if info["output_schema"] is not None:
+            result["outputSchema"] = info["output_schema"]
+        return result
 
     async def _call_tool(self, req: MCPRequest) -> dict[str, Any]:
         params = req.params or {}
         name = params.get("name")
-        arguments = params.get("arguments") or {}
+        arguments = params.get("arguments", {})
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise MCPError(INVALID_PARAMS, "Invalid params", data=params)
 
@@ -287,35 +310,58 @@ class Plugin(BasePlugin):
         if tool is None:
             raise MCPError(METHOD_NOT_FOUND, "Method not found", data=name)
 
-        result = await self._invoke_tool(tool, name, arguments, req.auth)
-        return {"content": [{"type": "text", "text": to_text(result)}], "isError": False}
+        return await self._run_tool(tool, name, arguments, req.auth)
 
-    async def _invoke_tool(
+    async def _run_tool(
         self,
         tool: dict[str, Any],
         name: str,
         arguments: dict[str, Any],
         auth: Any,
-    ) -> Any:
-        """Call a tool, applying its input/output serializer."""
+    ) -> dict[str, Any]:
+        """Execute a tool and build its CallToolResult."""
         func = tool["func"]
         input_type = tool["input_type"]
         output_type = tool["output_type"]
         serializer = tool["serializer"]
 
+        # Deserialize arguments (client-caused -> JSON-RPC invalid params).
         if input_type is not None:
-            args = (serializer.loads(arguments, input_type),)
-        else:
+            try:
+                value = serializer.loads(arguments, input_type)
+            except Exception as exc:
+                raise MCPError(INVALID_PARAMS, "Invalid params", data=str(exc)) from exc
+            args = (value,)
+            kwargs: dict[str, Any] = {}
+        elif tool["takes_request"]:
             args = (MCPRequest(method=name, params=arguments, auth=auth),)
+            kwargs = {}
+        else:
+            args = ()
+            kwargs = {k: v for k, v in arguments.items() if k in tool["params"]}
 
-        kwargs = {"auth": auth} if tool["takes_auth"] else {}
+        if tool["takes_auth"]:
+            kwargs["auth"] = auth
 
-        result = await func(*args, **kwargs)
+        # Execute. Business errors (MCPError) surface as isError; unexpected ones are
+        # hidden and logged to avoid leaking internals.
+        try:
+            result = await func(*args, **kwargs)
+            if output_type is not None:
+                result = serializer.dumps(result, output_type)
+        except MCPError as exc:
+            return {"content": [{"type": "text", "text": exc.message}], "isError": True}
+        except Exception:
+            self.app.logger.exception("MCP tool %r failed", name)
+            return {"content": [{"type": "text", "text": "Internal error"}], "isError": True}
 
-        if output_type is not None:
-            result = serializer.dumps(result, output_type)
-
-        return result
+        result_dict: dict[str, Any] = {
+            "content": [{"type": "text", "text": to_text(result)}],
+            "isError": False,
+        }
+        if output_type is not None and isinstance(result, dict):
+            result_dict["structuredContent"] = result
+        return result_dict
 
     def _resource_info(self, uri: str, info: dict[str, Any]) -> dict[str, Any]:
         result: dict[str, Any] = {

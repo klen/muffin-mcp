@@ -167,3 +167,48 @@ def test_mashumaro_serializer_direct():
     p = ser.loads({"x": 1, "y": 2}, Point)
     assert ser.dumps(p, Point) == {"x": 1, "y": 2}
     assert ser.schema(Point)["type"] == "object"
+
+
+async def test_deserialization_error(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool(input_type=Point)
+    async def point(p: Point):
+        return p.x + p.y
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 8,
+            "method": "tools/call",
+            "params": {"name": "point", "arguments": {"x": "not-an-int"}},
+        },
+    )
+    data = await res.json()
+    assert data["error"]["code"] == -32602
+
+
+async def test_structured_content_and_output_schema(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool(input_type=Point, output_type=Sum)
+    async def add(p: Point):
+        return Sum(value=p.x + p.y)
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 9, "method": "tools/list"})
+    tool = (await res.json())["result"]["tools"][0]
+    assert tool["outputSchema"]["type"] == "object"
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 10,
+            "method": "tools/call",
+            "params": {"name": "add", "arguments": {"x": 2, "y": 3}},
+        },
+    )
+    data = await res.json()
+    assert data["result"]["structuredContent"] == {"value": 5}
+    assert data["result"]["content"][0]["text"] == '{"value": 5}'

@@ -13,33 +13,48 @@ uv add muffin-mcp
 
 ## Usage
 
+For simple tools, the input schema is derived from the function's type hints — no models or
+JSON Schema needed:
+
 ```python
 from muffin import Application
-from muffin_mcp import MCPRequest, Plugin
+from muffin_mcp import Plugin
 
 app = Application()
 mcp = Plugin(app)
 
 
-@mcp.tool(
-    input_schema={
-        "type": "object",
-        "properties": {"a": {"type": "number"}, "b": {"type": "number"}},
-    }
-)
+@mcp.tool()
+async def get_order(order_id: int, *, auth=None):
+    """Get order by ID."""
+    return await Order.get_by_id(order_id)
+```
+
+The keyword-only `auth` parameter receives the `authorize` result. A function whose first
+argument is `MCPRequest` is a raw tool receiving the parsed request instead:
+
+```python
+from muffin_mcp import MCPRequest
+
+
+@mcp.tool()
 async def add(req: MCPRequest):
     """Sum two numbers."""
     return req.params["a"] + req.params["b"]
+```
+
+Business errors are returned as `isError` results so the model can correct its call:
+
+```python
+from muffin_mcp import MCPError
 
 
-@mcp.resource("config://app", description="Application config")
-async def app_config():
-    return {"debug": app.cfg.DEBUG}
-
-
-@mcp.authorize
-async def authorize(request):
-    return request.headers.get("Authorization") == "Bearer secret"
+@mcp.tool()
+async def get_order(order_id: int):
+    order = await Order.get_by_id(order_id)
+    if order is None:
+        raise MCPError(-32000, "Order not found")
+    return order
 ```
 
 Connect an MCP client to `POST /mcp` (streamable HTTP). Supported methods: `initialize`, `ping`,
@@ -103,7 +118,10 @@ class PydanticSerializer(Serializer):
 mcp.serializer = PydanticSerializer()
 ```
 
-If `input_type` is omitted, a tool still receives an `MCPRequest` (raw mode). A typed tool may
+`output_type` also exposes the result as `structuredContent` and reports an `outputSchema` in
+`tools/list`.
+
+If `input_type` is omitted, a tool receives an `MCPRequest` (raw mode). A typed tool may
 declare a keyword-only `auth` parameter to receive the `authorize` result.
 
 ## Configuration

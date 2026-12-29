@@ -155,9 +155,12 @@ async def test_tool_crash(app, client):
             "params": {"name": "crash", "arguments": {}},
         },
     )
-    assert res.status_code == 500
+    assert res.status_code == 200
     data = await res.json()
-    assert data["error"]["code"] == -32603
+    assert data["result"] == {
+        "content": [{"type": "text", "text": "Internal error"}],
+        "isError": True,
+    }
 
 
 async def test_notification(app, client):
@@ -222,4 +225,75 @@ async def test_tool_error(app, client):
         },
     )
     data = await res.json()
-    assert data["error"] == {"code": -32000, "message": "Server error"}
+    assert data["result"] == {
+        "content": [{"type": "text", "text": "Server error"}],
+        "isError": True,
+    }
+
+
+async def test_falsy_arguments(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def noop(req: MCPRequest):
+        return None
+
+    for bad in ([], False, 0, ""):
+        res = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": {"name": "noop", "arguments": bad},
+            },
+        )
+        data = await res.json()
+        assert data["error"]["code"] == -32602
+
+
+async def test_auto_schema(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def get_order(order_id: int, *, auth=None):
+        """Get order by ID."""
+        return {"id": order_id, "user": auth}
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 14, "method": "tools/list"})
+    data = await res.json()
+    assert data["result"]["tools"][0]["inputSchema"] == {
+        "type": "object",
+        "properties": {"order_id": {"type": "integer"}},
+        "required": ["order_id"],
+    }
+
+    res = await client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 15,
+            "method": "tools/call",
+            "params": {"name": "get_order", "arguments": {"order_id": 42}},
+        },
+    )
+    data = await res.json()
+    assert data["result"]["content"][0]["text"] == '{"id": 42, "user": null}'
+
+
+async def test_auto_schema_optional_default(app, client):
+    mcp = Plugin(app)
+
+    @mcp.tool()
+    async def search(query: str, limit: int = 10, tag: str | None = None):
+        return [query, limit, tag]
+
+    res = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 16, "method": "tools/list"})
+    schema = (await res.json())["result"]["tools"][0]["inputSchema"]
+    assert schema["required"] == ["query"]
+    assert schema["properties"]["query"] == {"type": "string"}
+    assert schema["properties"]["limit"] == {"type": "integer", "default": 10}
+    assert schema["properties"]["tag"] == {
+        "anyOf": [{"type": "string"}, {"type": "null"}],
+        "default": None,
+    }
