@@ -15,3 +15,5 @@
 - Protocol version 2026-07-28: `server/discover`, per-request `_meta` negotiation, required
   `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name` headers (with Base64-sentinel value
   encoding), `resultType` on every result, and caching hints (`ttlMs` / `cacheScope`).
+- SSE response streaming (`sse=True`): answer `text/event-stream` when the client accepts it.
+- Public `run()` method for programmatic (non-HTTP) dispatch.

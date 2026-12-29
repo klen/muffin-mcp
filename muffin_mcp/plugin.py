@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable
+from collections.abc import AsyncGenerator, Awaitable
 from contextlib import suppress
 from importlib import metadata
 from typing import Any, Callable, ClassVar
 
-from muffin import Application, Request, Response, ResponseJSON
+from muffin import Application, Request, Response, ResponseJSON, ResponseSSE
 from muffin.plugins import BasePlugin
 
 from .autoschema import build_input_schema, takes_auth
@@ -22,6 +22,7 @@ from .protocol import (
     METHOD_NOT_FOUND,
     PARSE_ERROR,
     SUPPORTED_VERSIONS,
+    accepts_event_stream,
     validate_headers,
     validate_metadata,
 )
@@ -72,6 +73,7 @@ class Plugin(BasePlugin):
         "instructions": None,
         "ttl_ms": 0,
         "cache_scope": "private",
+        "sse": False,
     }
 
     def __init__(self, app: Application | None = None, **options: Any) -> None:
@@ -243,7 +245,18 @@ class Plugin(BasePlugin):
                 status_code=500,
             )
 
-        return ResponseJSON({"jsonrpc": "2.0", "id": req.id, "result": result})
+        payload = {"jsonrpc": "2.0", "id": req.id, "result": result}
+        if self.cfg.sse and accepts_event_stream(request):
+            return self._sse_response(payload)
+        return ResponseJSON(payload)
+
+    def _sse_response(self, payload: dict[str, Any]) -> ResponseSSE:
+        """Wrap a JSON-RPC response in a single-event SSE stream."""
+
+        async def stream() -> AsyncGenerator[dict[str, str], None]:
+            yield {"event": "message", "data": json.dumps(payload, default=str)}
+
+        return ResponseSSE(stream(), headers={"X-Accel-Buffering": "no"})
 
     async def _handle_request(self, request: Request, req: MCPRequest) -> dict[str, Any]:
         """Validate per-request metadata/headers and dispatch."""

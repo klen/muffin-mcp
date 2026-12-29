@@ -405,3 +405,24 @@ async def test_caching_config(app, client):
     result = (await res.json())["result"]
     assert result["ttlMs"] == 5000
     assert result["cacheScope"] == "public"
+
+
+async def test_sse_response(app, client):
+    Plugin(app, sse=True)
+
+    res = await mcp_request(
+        client, "tools/list", headers={"Accept": "application/json, text/event-stream"}
+    )
+    assert res.headers.get("content-type", "").startswith("text/event-stream")
+    text = await res.text()
+    assert text.startswith("event: message\n")
+    assert '"resultType": "complete"' in text
+
+
+async def test_sse_disabled_by_default(app, client):
+    Plugin(app)
+
+    res = await mcp_request(
+        client, "tools/list", headers={"Accept": "application/json, text/event-stream"}
+    )
+    assert res.headers.get("content-type", "").startswith("application/json")

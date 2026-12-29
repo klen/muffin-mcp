@@ -170,9 +170,10 @@ The plugin reads the usual Muffin config (prefixed with `mcp_`):
 | `instructions` | `None`      | optional `instructions` string in `server/discover`           |
 | `ttl_ms`      | `0`         | caching freshness hint (ms) on cacheable results               |
 | `cache_scope` | `private`   | caching scope (`public` or `private`) on cacheable results     |
+| `sse`         | `False`     | answer with `text/event-stream` when the client accepts it     |
 
 ## Limitations
 
-JSON-response mode only: no SSE streaming or session management. JSON-RPC batch requests are not
-supported. Only protocol version 2026-07-28 is accepted. Upgrade to the official `mcp` SDK if
-you need streaming, subscriptions, or legacy clients.
+JSON-response mode by default; enable `sse=True` to answer `text/event-stream` when the client
+accepts it. JSON-RPC batch requests and `subscriptions/listen` streaming are not supported. Only
+protocol version 2026-07-28 is accepted.

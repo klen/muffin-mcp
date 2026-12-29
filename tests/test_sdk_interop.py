@@ -90,3 +90,24 @@ async def test_sdk_typed_tool_structured_content(app):
                 result = await session.call_tool("add", {"x": 2, "y": 3})
                 assert result.is_error is False
                 assert result.structured_content == {"value": 5}
+
+
+async def test_sdk_sse_response(app):
+    mcp = Plugin(app, sse=True)
+
+    @mcp.tool()
+    async def add(a: int, b: int):
+        """Sum two numbers."""
+        return a + b
+
+    transport = httpx2.ASGITransport(app=app)
+    async with httpx2.AsyncClient(transport=transport, base_url="http://test") as client:  # noqa: SIM117
+        async with streamable_http_client("http://test/mcp", http_client=client) as (read, write):
+            async with ClientSession(read, write) as session:
+                await session.discover()
+
+                result = await session.call_tool("add", {"a": 2, "b": 3})
+                assert result.is_error is False
+                content = result.content[0]
+                assert isinstance(content, TextContent)
+                assert content.text == "5"

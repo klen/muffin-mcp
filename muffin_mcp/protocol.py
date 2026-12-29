@@ -54,6 +54,11 @@ def expected_name(method: str, params: dict[str, Any] | None) -> str | None:
     return None
 
 
+def accepts_event_stream(request: Request) -> bool:
+    """True if the request's Accept header lists ``text/event-stream``."""
+    return "text/event-stream" in request.headers.get("Accept", "")
+
+
 def validate_metadata(req: MCPRequest) -> str:
     """Validate per-request ``_meta`` and return the declared protocol version."""
     meta = req.params.get("_meta") if isinstance(req.params, dict) else None
