@@ -55,10 +55,13 @@ def to_text(content: Any) -> str:
     """Serialize a tool/resource result to a text string."""
     if content is None:
         return ""
+
     if isinstance(content, bytes):
         return content.decode()
+
     if isinstance(content, str):
         return content
+
     return json.dumps(content, default=str)
 
 
@@ -81,6 +84,7 @@ class Plugin(BasePlugin):
         self.resources: dict[str, dict[str, Any]] = {}
         self._authorize: TAuth | None = None
         self.serializer: Serializer = MashumaroSerializer()
+        self.server_info: dict[str, str] = {"version": VERSION}
         super().__init__(app, **options)
 
     def setup(self, app: Application, *, name: str | None = None, **options: Any) -> bool:
@@ -93,6 +97,9 @@ class Plugin(BasePlugin):
         @app.route(self.cfg.prefix, methods=["POST"])
         async def mcp_endpoint(request: Request) -> Response:
             return await self.handle(request)
+
+        self.server_info["name"] = self.cfg.name or app.cfg.name
+        self.server_info["version"] = self.cfg.version or VERSION
 
         return True
 
@@ -214,9 +221,7 @@ class Plugin(BasePlugin):
             )
 
         req = MCPRequest(
-            method=method,
-            id=msg_id,
-            params=params if isinstance(params, dict) else None,
+            method=method, id=msg_id, params=params if isinstance(params, dict) else None
         )
 
         # Notifications carry no id and expect no response.
@@ -271,45 +276,41 @@ class Plugin(BasePlugin):
         ``await mcp.run(MCPRequest(method="tools/list"))``. ``handle`` layers transport
         validation and authorization on top of it.
         """
-        result = await self._dispatch(req)
-        return self._finalize_result(result, cacheable=req.method in CACHEABLE_METHODS)
-
-    async def _dispatch(self, req: MCPRequest) -> dict[str, Any]:
-        """Dispatch a request to its handler."""
         match req.method:
             case "server/discover":
-                return self._discover_result()
+                result = self._discover_result()
+
             case "tools/list":
-                return {"tools": [self._tool_info(n, t) for n, t in self.tools.items()]}
+                result = {"tools": [self._tool_info(n, t) for n, t in self.tools.items()]}
+
             case "tools/call":
-                return await self._call_tool(req)
+                result = await self._call_tool(req)
+
             case "resources/list":
-                return {"resources": [self._resource_info(u, r) for u, r in self.resources.items()]}
+                result = {
+                    "resources": [self._resource_info(u, r) for u, r in self.resources.items()]
+                }
+
             case "resources/read":
-                return await self._read_resource(req)
+                result = await self._read_resource(req)
+
             case _:
                 raise MCPError(
                     METHOD_NOT_FOUND, "Method not found", data=req.method, status_code=404
                 )
 
-    def _finalize_result(self, result: dict[str, Any], *, cacheable: bool) -> dict[str, Any]:
-        """Add the resultType, server info, and caching hints."""
-        result = dict(result)
-        result["resultType"] = "complete"
-        result.setdefault("_meta", {})[META_SERVER_INFO] = self._server_info()
-        if cacheable:
+        result: dict[str, Any] = dict(result)
+        result.setdefault("resultType", "complete")
+        result.setdefault("_meta", {})[META_SERVER_INFO] = self.server_info
+
+        if req.method in CACHEABLE_METHODS:
             result["ttlMs"] = self.cfg.ttl_ms
             result["cacheScope"] = self.cfg.cache_scope
+
         return result
 
     # Handlers
     # --------
-
-    def _server_info(self) -> dict[str, str]:
-        return {
-            "name": self.cfg.name or self.app.cfg.name,
-            "version": self.cfg.version or VERSION,
-        }
 
     def _discover_result(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -318,6 +319,7 @@ class Plugin(BasePlugin):
         }
         if self.cfg.instructions:
             result["instructions"] = self.cfg.instructions
+
         return result
 
     def _tool_info(self, name: str, info: dict[str, Any]) -> dict[str, Any]:
@@ -328,10 +330,13 @@ class Plugin(BasePlugin):
         }
         if info.get("title"):
             result["title"] = info["title"]
+
         if info.get("annotations"):
             result["annotations"] = info["annotations"]
+
         if info["output_schema"] is not None:
             result["outputSchema"] = info["output_schema"]
+
         return result
 
     async def _call_tool(self, req: MCPRequest) -> dict[str, Any]:
@@ -368,9 +373,11 @@ class Plugin(BasePlugin):
                 raise MCPError(INVALID_PARAMS, "Invalid params", data=str(exc)) from exc
             args = (value,)
             kwargs: dict[str, Any] = {}
+
         elif tool["takes_request"]:
             args = (MCPRequest(method=name, params=arguments, auth=auth),)
             kwargs = {}
+
         else:
             args = ()
             kwargs = {k: v for k, v in arguments.items() if k in tool["params"]}
@@ -384,8 +391,10 @@ class Plugin(BasePlugin):
             result = await func(*args, **kwargs)
             if output_type is not None:
                 result = serializer.dumps(result, output_type)
+
         except MCPError as exc:
             return {"content": [{"type": "text", "text": exc.message}], "isError": True}
+
         except Exception:
             self.app.logger.exception("MCP tool %r failed", name)
             return {"content": [{"type": "text", "text": "Internal error"}], "isError": True}

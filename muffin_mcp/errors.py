@@ -13,12 +13,7 @@ class MCPError(Exception):
     """
 
     def __init__(
-        self,
-        code: int,
-        message: str,
-        *,
-        data: Any = None,
-        status_code: int = 400,
+        self, code: int, message: str, *, data: Any = None, status_code: int = 400
     ) -> None:
         self.code = code
         self.message = message

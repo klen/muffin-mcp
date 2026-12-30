@@ -89,20 +89,26 @@ def type_to_schema(tp: Any, serializer: Any) -> dict[str, Any]:  # noqa: C901, P
         isinstance(tp, type) and issubclass(tp, (list, set, frozenset))
     ):
         return {"type": "array", "items": type_to_schema(args[0], serializer) if args else {}}
+
     if origin is tuple or (isinstance(tp, type) and issubclass(tp, tuple)):
         return {"type": "array"}
+
     if origin is dict or (isinstance(tp, type) and issubclass(tp, dict)):
         return {"type": "object"}
 
     # Primitives (bool before int — bool subclasses int)
     if tp is bool:
         return {"type": "boolean"}
+
     if tp is int:
         return {"type": "integer"}
+
     if tp is float:
         return {"type": "number"}
+
     if tp is str:
         return {"type": "string"}
+
     if tp is bytes:
         return {"type": "string", "contentEncoding": "base64"}
 
@@ -110,6 +116,7 @@ def type_to_schema(tp: Any, serializer: Any) -> dict[str, Any]:  # noqa: C901, P
     if is_dataclass(tp) or (isinstance(tp, type) and hasattr(tp, "from_dict")):
         with suppress(Exception):
             return serializer.schema(tp)
+
         return {}
 
     return {}
